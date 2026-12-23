@@ -6,6 +6,19 @@ Lista zmian i rzeczy do sprawdzenia po stronie backendu (do wdrożenia z kompute
 
 ---
 
+## 0. KRYTYCZNY: Mieszanie walut w `P/S Forward` i `PSG Ratio` (ADR-y!)
+- **Pliki:** `src/apiClient.ts`, `src/index.ts`, `src/metrics.ts`
+- **Problem (potwierdzony na żywo w skanerze!):**
+  - FMP `/stable/quote` zwraca `marketCap` w **USD**.
+  - FMP `/stable/analyst-estimates` i `/stable/income-statement` zwracają przychody (`revenueAvg`, `revenue`) w **walucie raportowania spółki** (`reportedCurrency` — np. **KRW** dla `PKX`, **COP** dla `CIB`, **KZT** dla `KSPI`, **CLP** dla `BSAC`/`BCH`, **JPY** dla `TM`/`MFG`, **CNY** dla `JD`).
+  - Efekt: `marketCap (USD) / revenueEstT2 (waluta lokalna)` daje np. dla Toyoty (`TM`, JPY ~150×) `P/S Forward ≈ 0.005` i `PSG < 0.01`, przez co **wszystkie zagraniczne ADR-y lądują na szczycie skanera jako rzekome „najtańsze okazje”**. *(Sam `2Y CAGR Forward` jest poprawny, bo dzieli `T2 / T0` w tej samej walucie.)*
+- **Do zrobienia:**
+  - Pobierać `reportedCurrency` z `/stable/income-statement` lub `currency` z `/stable/profile` (przy okazji jednorazowego pobierania profilu!).
+  - **Opcja A (najlepsza):** przeliczać `revenueCurrent`, `revenueEstT0`, `revenueEstT2` z `reportedCurrency` na **USD** (przez kurs FX z FMP lub stałe/dzienne cache kursów FX na dany dzień skanu) przed wyliczeniem `psRatioForward` i `psgRatio`.
+  - **Opcja B (szybka):** tymczasowo pomijać spółki z `reportedCurrency !== 'USD'` lub nie wyliczać dla nich `P/S` / `PSG`.
+  - Po naprawie przeliczyć / usunąć błędne historyczne wartości `psRatioForward` i `psgRatio` dla zagranicznych spółek w bazie oraz odbudować `latestStocksCache.json`.
+  - *(Dla `NBIS` — Nebius Group — sprawdzić osobno: ma `2Y CAGR: 183.9%`, więc bardzo niskie `PSG` może być prawdziwym hypergrowthem albo efektem EUR/ADR.)*
+
 ## 1. `PSG Ratio` przy zerowym lub ujemnym wzroście (ważne)
 - **Plik:** `src/metrics.ts` (`calculatePSG`)
 - **Problem:** Dla `revenue2YGrowth <= 0` funkcja zwraca `0`. Przez to spółki bez wzrostu lub ze spadkiem przychodów mogą udawać „rekordowo tanie” wyceny w bazie, sortowaniu oraz przy liczeniu percentyli PSG.
