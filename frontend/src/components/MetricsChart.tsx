@@ -10,7 +10,7 @@ import {
     ReferenceLine,
     ReferenceArea
 } from 'recharts';
-import type { DotItemDotProps } from 'recharts';
+import type { DotItemDotProps, MouseHandlerDataParam } from 'recharts';
 import type { MetricOverlaySettings } from '../types';
 import { formatMetricValue } from '../utils/format';
 
@@ -70,10 +70,6 @@ type ChartItemProps = {
 };
 
 type DotPoint = { cx: number; cy: number; value: number };
-type RechartsHoverState = {
-    activeLabel?: string | number;
-    activePayload?: Array<{ name?: string | number; value?: number | string }>;
-};
 
 const ChartItem: React.FC<ChartItemProps> = ({ metric, config, data, selectedSymbols, overlay }) => {
     const crosshairRef = useRef<HTMLDivElement>(null);
@@ -173,20 +169,30 @@ const ChartItem: React.FC<ChartItemProps> = ({ metric, config, data, selectedSym
         ];
     }, [data, selectedSymbols, metric, overlay]);
 
-    const handleChartMouseMove = useCallback((state: RechartsHoverState) => {
-        if (!state || !state.activePayload || state.activePayload.length === 0) {
+    const handleChartMouseMove = useCallback((state: MouseHandlerDataParam) => {
+        if (!state.isTooltipActive || state.activeTooltipIndex === undefined || state.activeTooltipIndex === null) {
             setHoverData(null);
             return;
         }
+
+        const idx = Number(state.activeTooltipIndex);
+        const point = Number.isInteger(idx) ? data[idx] : undefined;
+        if (!point) {
+            setHoverData(null);
+            return;
+        }
+
         const values: Record<string, number> = {};
-        for (const item of state.activePayload) {
-            if (item?.name !== undefined && typeof item.value === 'number' && !Number.isNaN(item.value)) {
-                values[String(item.name)] = item.value;
+        for (const sym of selectedSymbols) {
+            const raw = point[`${sym}_${metric}`];
+            if (typeof raw === 'number' && !Number.isNaN(raw)) {
+                values[sym] = raw;
             }
         }
-        const label = state.activeLabel !== undefined ? String(state.activeLabel) : undefined;
+
+        const label = state.activeLabel !== undefined ? String(state.activeLabel) : String(point.date ?? '');
         setHoverData({ date: label, values });
-    }, []);
+    }, [data, selectedSymbols, metric]);
 
     const handlePointerMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
         if (!crosshairRef.current || !labelRef.current) return;
@@ -427,7 +433,7 @@ const ChartItem: React.FC<ChartItemProps> = ({ metric, config, data, selectedSym
                             position: 'absolute',
                             right: `-${Y_AXIS_WIDTH}px`,
                             top: '-10px',
-                            width: `${Y_AXIS_WIDTH}px`,
+                            minWidth: `${Y_AXIS_WIDTH}px`,
                             background: config.color,
                             color: '#0f172a',
                             borderRadius: '4px',
@@ -435,7 +441,8 @@ const ChartItem: React.FC<ChartItemProps> = ({ metric, config, data, selectedSym
                             fontWeight: 700,
                             textAlign: 'center',
                             lineHeight: '20px',
-                            padding: '0 2px'
+                            padding: '0 4px',
+                            whiteSpace: 'nowrap'
                         }}
                     />
                 </div>
