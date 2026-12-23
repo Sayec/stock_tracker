@@ -577,14 +577,70 @@ button.active {
   font-weight: 600;
 }
 
+.screener-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.95rem;
+}
+
+.screener-preset-btn {
+  padding: 0.42rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-muted);
+  white-space: nowrap;
+  text-align: center;
+  transition: all 0.18s ease;
+}
+
+.screener-preset-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-main);
+}
+
+.screener-preset-btn.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
+}
+
 .screener-filters {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.5rem;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1.25rem;
   background: rgba(255, 255, 255, 0.025);
-  padding: 1.15rem 1.25rem;
+  padding: 1.1rem 1.25rem;
   border-radius: 12px;
-  margin-top: 1rem;
+  margin-top: 0.85rem;
+}
+
+.screener-quick-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.screener-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.screener-check-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .filter-group label {
@@ -612,10 +668,66 @@ button.active {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.6rem;
-  padding: 0.75rem 0 0.5rem 0;
+  gap: 0.65rem;
+  padding: 0.8rem 0 0.55rem 0;
   font-size: 0.84rem;
   color: var(--text-muted);
+}
+
+.screener-meta-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.screener-inline-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 250px;
+  min-width: 160px;
+}
+
+.screener-search-input {
+  width: 100%;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--glass-border);
+  color: var(--text-main);
+  border-radius: 8px;
+  padding: 0.42rem 1.9rem 0.42rem 0.7rem;
+  font-size: 0.84rem;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.screener-search-input::placeholder {
+  color: rgba(148, 163, 184, 0.7);
+}
+
+.screener-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.screener-search-clear {
+  position: absolute;
+  right: 0.3rem;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0.15rem 0.35rem;
+  border-radius: 4px;
+}
+
+.screener-search-clear:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
 }
 
 .screener-mobile-sort {
@@ -731,6 +843,32 @@ button.active {
   padding: 0.88rem 0.85rem;
   font-size: 0.94rem;
   white-space: nowrap;
+}
+
+.screener-company-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.screener-company-name {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  max-width: 210px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+}
+
+.screener-ipo-cell {
+  color: var(--text-muted);
+}
+
+.screener-ipo-cell.recent,
+.stock-mobile-ipo.recent {
+  color: #f87171;
+  font-weight: 600;
 }
 
 .screener-symbol-cell {
@@ -1063,7 +1201,7 @@ button.active {
    =========================== */
 @media (max-width: 1024px) {
   .screener-filters {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 1rem;
   }
 
@@ -1154,6 +1292,20 @@ button.active {
     grid-template-columns: 1fr;
     gap: 0.85rem;
     padding: 0.9rem;
+  }
+
+  .screener-inline-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .screener-search-input {
+    font-size: 16px;
+    padding: 0.52rem 2rem 0.52rem 0.75rem;
+  }
+
+  .screener-quick-checks {
+    gap: 0.65rem;
   }
 
   .screener-mobile-sort {

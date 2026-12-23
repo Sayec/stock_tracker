@@ -513,6 +513,7 @@ function App() {
                 {/* Kontener Skanera */}
                 <div className="main-content-view" style={{ display: viewMode === 'screener' ? 'flex' : 'none' }}>
                     <StockScreener
+                        companies={companies}
                         onToggleChart={handleSelectSymbol}
                         onOpenInsight={handleOpenInsight}
                         selectedSymbols={selectedSymbols}
