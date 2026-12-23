@@ -120,6 +120,17 @@ function filtersMatch(a: ScreenerFilters, b: ScreenerFilters): boolean {
     );
 }
 
+function hasValidPositivePsg(stock: TopStockData): boolean {
+    const psg = Number(stock.psgRatio);
+    const cagr = Number(stock.cagr2YForward);
+    return Number.isFinite(psg) && psg > 0 && Number.isFinite(cagr) && cagr > 0;
+}
+
+function formatPsgValue(value: number): string {
+    if (value < 0.01) return '<0.01';
+    return value.toFixed(2);
+}
+
 function isRecentIpo(ipoDate: string | null): boolean {
     if (!ipoDate) return false;
     const ipo = new Date(ipoDate);
@@ -227,16 +238,17 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
         const trimmedSearch = searchQuery.trim().toLowerCase();
 
         const filtered = stocks.filter(s => {
+            const validPsg = hasValidPositivePsg(s);
             if (filters.deepValueOnly) {
-                if (s.psgPercentile === null || s.psgPercentile === undefined || s.psgPercentile > 20) {
+                if (!validPsg || s.psgPercentile === null || s.psgPercentile === undefined || s.psgPercentile > 20) {
                     return false;
                 }
             }
-            if (filters.hideNonPositivePsg && (s.psgRatio === null || s.psgRatio === undefined || s.psgRatio <= 0)) {
+            if (filters.hideNonPositivePsg && !validPsg) {
                 return false;
             }
             if (filters.maxPsg < MAX_PSG_UNLIMITED) {
-                if (s.psgRatio === null || s.psgRatio === undefined || s.psgRatio <= 0 || s.psgRatio > filters.maxPsg) {
+                if (!validPsg || Number(s.psgRatio) > filters.maxPsg) {
                     return false;
                 }
             }
@@ -256,9 +268,9 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
             const rawA = a[sortKey];
             const rawB = b[sortKey];
 
-            // Przy sortowaniu po PSG wartości <= 0 (brak wzrostu) zawsze na koniec listy
-            const aInvalidPsg = sortKey === 'psgRatio' && (rawA === null || rawA === undefined || Number(rawA) <= 0);
-            const bInvalidPsg = sortKey === 'psgRatio' && (rawB === null || rawB === undefined || Number(rawB) <= 0);
+            // Przy sortowaniu po PSG lub percentylu wartości bez dodatniego wzrostu zawsze na końcu
+            const aInvalidPsg = (sortKey === 'psgRatio' || sortKey === 'psgPercentile') && !hasValidPositivePsg(a);
+            const bInvalidPsg = (sortKey === 'psgRatio' || sortKey === 'psgPercentile') && !hasValidPositivePsg(b);
             const aMissing = rawA === null || rawA === undefined || rawA === '' || aInvalidPsg;
             const bMissing = rawB === null || rawB === undefined || rawB === '' || bInvalidPsg;
 
@@ -279,7 +291,10 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
     }, [stocks, filters, searchQuery, sortKey, sortDesc, companyNameMap]);
 
     const isDipStock = (stock: TopStockData) =>
-        stock.psgPercentile !== null && stock.psgPercentile !== undefined && stock.psgPercentile <= 20;
+        hasValidPositivePsg(stock) &&
+        stock.psgPercentile !== null &&
+        stock.psgPercentile !== undefined &&
+        stock.psgPercentile <= 20;
 
     return (
         <div className="card screener-card">
@@ -514,7 +529,7 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
                             const isDip = isDipStock(stock);
                             const recentIpo = isRecentIpo(stock.ipoDate);
                             const companyName = companyNameMap.get(stock.symbol.toUpperCase());
-                            const isNonPositivePsg = stock.psgRatio <= 0;
+                            const isNonPositivePsg = !hasValidPositivePsg(stock);
 
                             return (
                                 <tr
@@ -546,7 +561,7 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
                                                 style={{ fontWeight: 500, color: isNonPositivePsg ? 'var(--text-muted)' : undefined }}
                                                 title={isNonPositivePsg ? 'Brak lub ujemny prognozowany wzrost przychodów' : undefined}
                                             >
-                                                {isNonPositivePsg ? 'b/d' : stock.psgRatio?.toFixed(2)}
+                                                {isNonPositivePsg ? 'b/d' : formatPsgValue(Number(stock.psgRatio))}
                                             </span>
                                             {!isNonPositivePsg && stock.psgPercentile !== null && stock.psgPercentile !== undefined && (
                                                 <span
@@ -592,7 +607,7 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
                         const isDip = isDipStock(stock);
                         const recentIpo = isRecentIpo(stock.ipoDate);
                         const companyName = companyNameMap.get(stock.symbol.toUpperCase());
-                        const isNonPositivePsg = stock.psgRatio <= 0;
+                        const isNonPositivePsg = !hasValidPositivePsg(stock);
 
                         return (
                             <div
@@ -633,7 +648,7 @@ export const StockScreener: React.FC<ScreenerProps> = ({ companies, onToggleChar
                                         <span className="stock-mobile-metric-label">PSG</span>
                                         <span className="stock-mobile-metric-val">
                                             <span style={{ color: isNonPositivePsg ? 'var(--text-muted)' : undefined }}>
-                                                {isNonPositivePsg ? 'b/d' : stock.psgRatio?.toFixed(2)}
+                                                {isNonPositivePsg ? 'b/d' : formatPsgValue(Number(stock.psgRatio))}
                                             </span>
                                             {!isNonPositivePsg && stock.psgPercentile !== null && stock.psgPercentile !== undefined && (
                                                 <span className={`psg-badge ${isDip ? 'dip' : ''}`}>
