@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './index.css';
 import { SearchBar } from './components/SearchBar';
 import { MetricsChart } from './components/MetricsChart';
@@ -8,18 +8,23 @@ import { CompanyModal } from './components/CompanyModal';
 import { ReportModal } from './components/ReportModal';
 import { EarningsCalendarModal } from './components/EarningsCalendarModal';
 import type { Company, StockData, QuoteInfo, MetricOverlaySettings } from './types';
+import { formatDaysUntil, getDaysUntilDate, readStorageJson, writeStorageJson } from './utils/format';
+
+type ViewMode = 'chart' | 'screener' | 'watchlist';
 
 // Pomocnik do parsowania stanu z aktualnego adresu URL i localStorage
-function parseInitialRoute() {
+function parseInitialRoute(): {
+    initialCompany: string | null;
+    initialView: ViewMode;
+    initialSymbols: string[];
+} {
     const pathname = window.location.pathname;
     const searchParams = new URLSearchParams(window.location.search);
 
-    // Wykrywanie widoku spółki: /company/:symbol lub /symbols/:symbol
     const companyMatch = pathname.match(/^\/(?:company|symbols)\/([A-Za-z0-9._-]+)/i);
     const initialCompany = companyMatch ? companyMatch[1].toUpperCase() : null;
 
-    // Wykrywanie aktywnego widoku głównego
-    let initialView: 'chart' | 'screener' | 'watchlist' = 'screener';
+    let initialView: ViewMode = 'screener';
     if (pathname.startsWith('/watchlist-chart') || searchParams.get('from') === 'watchlist') {
         initialView = 'watchlist';
     } else if (pathname.startsWith('/chart') || searchParams.get('from') === 'chart') {
@@ -28,19 +33,23 @@ function parseInitialRoute() {
         initialView = 'screener';
     }
 
-    // Wykrywanie spółek na wykresie: najpierw z URL query (?symbols=...), a fallback z localStorage
     const symbolsParam = searchParams.get('symbols');
     let initialSymbols: string[] = [];
     if (symbolsParam) {
-        initialSymbols = symbolsParam.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
-        try {
-            localStorage.setItem('selectedChartSymbols', JSON.stringify(initialSymbols));
-        } catch {}
+        initialSymbols = Array.from(
+            new Set(
+                symbolsParam
+                    .split(',')
+                    .map(s => s.trim().toUpperCase())
+                    .filter(Boolean)
+            )
+        );
+        writeStorageJson('selectedChartSymbols', initialSymbols);
     } else {
-        try {
-            const saved = localStorage.getItem('selectedChartSymbols');
-            if (saved) initialSymbols = JSON.parse(saved);
-        } catch {}
+        const saved = readStorageJson<string[]>('selectedChartSymbols', []);
+        if (Array.isArray(saved)) {
+            initialSymbols = saved.filter(s => typeof s === 'string');
+        }
     }
 
     return {
@@ -50,17 +59,47 @@ function parseInitialRoute() {
     };
 }
 
+function buildUrl(view: ViewMode, company: string | null, symbols: string[]) {
+    let path: string;
+    const params = new URLSearchParams();
+
+    if (company) {
+        path = `/company/${company}`;
+        if (view === 'chart') {
+            params.set('from', 'chart');
+            if (symbols.length > 0) {
+                params.set('symbols', symbols.join(','));
+            }
+        } else if (view === 'watchlist') {
+            params.set('from', 'watchlist');
+        }
+    } else if (view === 'watchlist') {
+        path = '/watchlist-chart';
+    } else if (view === 'chart') {
+        path = '/chart';
+        if (symbols.length > 0) {
+            params.set('symbols', symbols.join(','));
+        }
+    } else {
+        path = '/screener';
+    }
+
+    const query = params.toString() ? `?${params.toString()}` : '';
+    return `${path}${query}`;
+}
+
 function App() {
-    const initialRoute = parseInitialRoute();
+    const [initialRoute] = useState(() => parseInitialRoute());
 
     const [companies, setCompanies] = useState<Company[]>([]);
     const [selectedSymbols, setSelectedSymbols] = useState<string[]>(initialRoute.initialSymbols);
     const [hiddenSymbols, setHiddenSymbols] = useState<string[]>([]);
     const [watchlist, setWatchlist] = useState<string[]>(() => {
-        const saved = localStorage.getItem('trackedStocks');
-        return saved ? JSON.parse(saved) : [];
+        const saved = readStorageJson<string[]>('trackedStocks', []);
+        return Array.isArray(saved) ? saved.filter(s => typeof s === 'string') : [];
     });
     const [stockDataMap, setStockDataMap] = useState<Record<string, StockData[]>>({});
+    const inFlightSymbolsRef = useRef<Set<string>>(new Set());
 
     const [loadingCompanies, setLoadingCompanies] = useState(true);
     const [loadingData, setLoadingData] = useState(false);
@@ -68,7 +107,7 @@ function App() {
     const [activeMetrics, setActiveMetrics] = useState<string[]>(['upside']);
     const [insightSymbol, setInsightSymbol] = useState<string | null>(initialRoute.initialCompany);
 
-    const [viewMode, setViewMode] = useState<'chart' | 'screener' | 'watchlist'>(initialRoute.initialView);
+    const [viewMode, setViewMode] = useState<ViewMode>(initialRoute.initialView);
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [calendarModalOpen, setCalendarModalOpen] = useState(false);
 
@@ -77,38 +116,8 @@ function App() {
 
     const [overlaySettings, setOverlaySettings] = useState<Record<string, MetricOverlaySettings>>({});
 
-    // Pomocnik do budowania URL na podstawie stanu aplikacji
-    const buildUrl = (view: 'chart' | 'screener' | 'watchlist', company: string | null, symbols: string[]) => {
-        let path = '';
-        const params = new URLSearchParams();
-
-        if (company) {
-            path = `/company/${company}`;
-            if (view === 'chart') {
-                params.set('from', 'chart');
-                if (symbols.length > 0) {
-                    params.set('symbols', symbols.join(','));
-                }
-            } else if (view === 'watchlist') {
-                params.set('from', 'watchlist');
-            }
-        } else if (view === 'watchlist') {
-            path = '/watchlist-chart';
-        } else if (view === 'chart') {
-            path = '/chart';
-            if (symbols.length > 0) {
-                params.set('symbols', symbols.join(','));
-            }
-        } else {
-            path = '/screener';
-        }
-
-        const query = params.toString() ? `?${params.toString()}` : '';
-        return `${path}${query}`;
-    };
-
     // Nawigacja: przełączanie widoków głównych (Skaner / Wykresy / Obserwowane)
-    const handleSwitchView = (newView: 'chart' | 'screener' | 'watchlist', overrideSymbols?: string[]) => {
+    const handleSwitchView = (newView: ViewMode, overrideSymbols?: string[]) => {
         const symbolsToUse = overrideSymbols ?? selectedSymbols;
         setViewMode(newView);
         setInsightSymbol(null);
@@ -134,11 +143,8 @@ function App() {
     // Synchronizacja spółek na wykresie z localStorage i query params
     const updateSelectedSymbolsAndUrl = (newSymbols: string[]) => {
         setSelectedSymbols(newSymbols);
-        try {
-            localStorage.setItem('selectedChartSymbols', JSON.stringify(newSymbols));
-        } catch {}
+        writeStorageJson('selectedChartSymbols', newSymbols);
 
-        // Aktualizacja URL bez tworzenia nowej pozycji w historii
         const targetUrl = buildUrl(viewMode, insightSymbol, newSymbols);
         window.history.replaceState({ view: viewMode, company: insightSymbol }, '', targetUrl);
     };
@@ -149,9 +155,7 @@ function App() {
             const route = parseInitialRoute();
             setViewMode(route.initialView);
             setInsightSymbol(route.initialCompany);
-            if (route.initialSymbols.length > 0) {
-                setSelectedSymbols(route.initialSymbols);
-            }
+            setSelectedSymbols(route.initialSymbols);
         };
 
         window.addEventListener('popstate', handlePopState);
@@ -165,7 +169,41 @@ function App() {
         if (currentFull !== targetUrl) {
             window.history.replaceState({ view: initialRoute.initialView, company: initialRoute.initialCompany }, '', targetUrl);
         }
-    }, []);
+    }, [initialRoute]);
+
+    // Globalna obsługa klawisza Escape dla modali
+    useEffect(() => {
+        const anyModalOpen = Boolean(insightSymbol || reportModalOpen || calendarModalOpen);
+        if (!anyModalOpen) return;
+
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            if (insightSymbol) {
+                setInsightSymbol(null);
+                const targetUrl = buildUrl(viewMode, null, selectedSymbols);
+                window.history.pushState({ view: viewMode }, '', targetUrl);
+            } else if (calendarModalOpen) {
+                setCalendarModalOpen(false);
+            } else if (reportModalOpen) {
+                setReportModalOpen(false);
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [insightSymbol, reportModalOpen, calendarModalOpen, viewMode, selectedSymbols]);
+
+    // Blokada scrolla tła, gdy modal jest otwarty (ważne na telefonach)
+    useEffect(() => {
+        const anyModalOpen = Boolean(insightSymbol || reportModalOpen || calendarModalOpen);
+        if (!anyModalOpen) return;
+
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => {
+            document.body.style.overflow = prevOverflow;
+        };
+    }, [insightSymbol, reportModalOpen, calendarModalOpen]);
 
     const handleUpdateOverlaySettings = (metric: string, update: Partial<MetricOverlaySettings>) => {
         setOverlaySettings(prev => {
@@ -185,6 +223,7 @@ function App() {
 
     // Pobieranie danych dla obserwowanych spółek (w tym earningsDate)
     useEffect(() => {
+        const controller = new AbortController();
         const fetchWatchlistQuotes = async () => {
             if (watchlist.length === 0) {
                 setWatchlistQuotes([]);
@@ -194,38 +233,45 @@ function App() {
                 const res = await fetch('/api/portfolio/quotes', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ symbols: watchlist })
+                    body: JSON.stringify({ symbols: watchlist }),
+                    signal: controller.signal
                 });
                 if (res.ok) {
                     const data = await res.json();
                     setWatchlistQuotes(data.quotes || []);
                 }
-            } catch (err) {
-                console.error("Error fetching watchlist quotes:", err);
+            } catch (err: unknown) {
+                if (err instanceof Error && err.name === 'AbortError') return;
+                console.error('Error fetching watchlist quotes:', err);
             }
         };
 
-        const timeoutId = setTimeout(() => {
-            fetchWatchlistQuotes();
-        }, 500);
+        const timeoutId = setTimeout(fetchWatchlistQuotes, 400);
 
-        return () => clearTimeout(timeoutId);
+        return () => {
+            clearTimeout(timeoutId);
+            controller.abort();
+        };
     }, [watchlist]);
 
-    const upcomingEarnings = watchlistQuotes.filter(q => {
-        if (!q.earningsDate) return false;
-        const date = new Date(q.earningsDate);
-        const today = new Date();
-        const diffTime = date.getTime() - today.getTime();
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        return diffDays >= 0 && diffDays <= 7 && !dismissedToasts.includes(q.symbol);
-    });
+    const upcomingEarnings = useMemo(() => {
+        return watchlistQuotes
+            .map(q => {
+                if (!q.earningsDate) return null;
+                const diffDays = getDaysUntilDate(q.earningsDate);
+                if (diffDays === null || diffDays < 0 || diffDays > 7) return null;
+                if (dismissedToasts.includes(q.symbol)) return null;
+                return { ...q, diffDays };
+            })
+            .filter((item): item is QuoteInfo & { diffDays: number } => item !== null)
+            .sort((a, b) => a.diffDays - b.diffDays);
+    }, [watchlistQuotes, dismissedToasts]);
 
     const dismissToast = (symbol: string) => {
         setDismissedToasts(prev => [...prev, symbol]);
     };
 
-    const handleGenerateReport = async () => {
+    const handleGenerateReport = () => {
         if (watchlist.length === 0) return;
         setReportModalOpen(true);
     };
@@ -264,140 +310,166 @@ function App() {
             const newList = prev.includes(symbol)
                 ? prev.filter(s => s !== symbol)
                 : [...prev, symbol];
-            localStorage.setItem('trackedStocks', JSON.stringify(newList));
+            writeStorageJson('trackedStocks', newList);
             return newList;
         });
     };
 
     // Pobranie listy spółek
     useEffect(() => {
+        const controller = new AbortController();
         const fetchCompanies = async () => {
             try {
-                const response = await fetch(`/api/companies`);
+                const response = await fetch('/api/companies', { signal: controller.signal });
                 if (!response.ok) throw new Error('Błąd pobierania listy spółek');
                 const result = await response.json();
                 setCompanies(result);
-            } catch (err: any) {
-                setError(err.message);
+            } catch (err: unknown) {
+                if (err instanceof Error && err.name === 'AbortError') return;
+                setError(err instanceof Error ? err.message : 'Nieznany błąd pobierania spółek');
             } finally {
-                setLoadingCompanies(false);
+                if (!controller.signal.aborted) {
+                    setLoadingCompanies(false);
+                }
             }
         };
         fetchCompanies();
+        return () => controller.abort();
     }, []);
 
-    // Pobranie danych wykresu
-    useEffect(() => {
-        const symbolsToFetch = viewMode === 'watchlist' ? watchlist : selectedSymbols;
-        if (symbolsToFetch.length === 0) return;
-
-        const fetchData = async () => {
-            setLoadingData(true);
-            try {
-                // Filtrujemy te symbole, których jeszcze nie mamy w state (cache)
-                const missingSymbols = symbolsToFetch.filter(s => !stockDataMap[s]);
-
-                if (missingSymbols.length > 0) {
-                    const newDataMap = { ...stockDataMap };
-
-                    await Promise.all(missingSymbols.map(async (symbol) => {
-                        const res = await fetch(`/api/stocks?symbol=${symbol}`);
-                        if (res.ok) {
-                            newDataMap[symbol] = await res.json();
-                        }
-                    }));
-
-                    setStockDataMap(newDataMap);
-                }
-            } catch (err: any) {
-                setError(err.message);
-            } finally {
-                setLoadingData(false);
-            }
-        };
-        fetchData();
-    }, [selectedSymbols, watchlist, viewMode]);
-
-    // Scalenie danych po dacie (dla /chart bierzemy selectedSymbols, dla /watchlist-chart bierzemy watchlist)
+    // Pobranie danych wykresu (bez stale closure przy równoczesnych kliknięciach)
     const symbolsToRender = viewMode === 'watchlist' ? watchlist : selectedSymbols;
-    const mergedDataMap: Record<string, any> = {};
-    symbolsToRender.forEach(symbol => {
-        const dataForSymbol = stockDataMap[symbol] || [];
-        dataForSymbol.forEach(point => {
-            if (!mergedDataMap[point.date]) {
-                mergedDataMap[point.date] = { date: point.date };
-            }
-            mergedDataMap[point.date][`${symbol}_price`] = point.price;
-            mergedDataMap[point.date][`${symbol}_targetConsensus`] = point.targetConsensus;
-            mergedDataMap[point.date][`${symbol}_cagr2YForward`] = point.cagr2YForward;
-            mergedDataMap[point.date][`${symbol}_psRatioForward`] = point.psRatioForward;
-            mergedDataMap[point.date][`${symbol}_psgRatio`] = point.psgRatio;
-            mergedDataMap[point.date][`${symbol}_upside`] = point.upside;
-        });
-    });
+    useEffect(() => {
+        if (viewMode === 'screener') return;
 
-    const mergedData = Object.values(mergedDataMap).sort((a, b) => a.date.localeCompare(b.date));
+        const symbolsToFetch = viewMode === 'watchlist' ? watchlist : selectedSymbols;
+        const missingSymbols = symbolsToFetch.filter(
+            s => !stockDataMap[s] && !inFlightSymbolsRef.current.has(s)
+        );
+        if (missingSymbols.length === 0) return;
+
+        let cancelled = false;
+        missingSymbols.forEach(s => inFlightSymbolsRef.current.add(s));
+        setLoadingData(true);
+
+        Promise.allSettled(
+            missingSymbols.map(async (symbol) => {
+                const res = await fetch(`/api/stocks?symbol=${encodeURIComponent(symbol)}`);
+                if (!res.ok) throw new Error(`Nie udało się pobrać danych dla ${symbol}`);
+                const data: StockData[] = await res.json();
+                return { symbol, data };
+            })
+        ).then((results) => {
+            const updates: Record<string, StockData[]> = {};
+            const failedSymbols: string[] = [];
+
+            results.forEach((result, index) => {
+                const sym = missingSymbols[index];
+                inFlightSymbolsRef.current.delete(sym);
+                if (result.status === 'fulfilled') {
+                    updates[result.value.symbol] = result.value.data;
+                } else {
+                    failedSymbols.push(sym);
+                }
+            });
+
+            if (Object.keys(updates).length > 0) {
+                setStockDataMap(prev => ({ ...prev, ...updates }));
+            }
+
+            if (!cancelled) {
+                if (failedSymbols.length > 0) {
+                    setError(`Nie udało się pobrać danych wykresu dla: ${failedSymbols.join(', ')}`);
+                }
+                setLoadingData(inFlightSymbolsRef.current.size > 0);
+            }
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedSymbols, watchlist, viewMode, stockDataMap]);
+
+    // Scalenie danych po dacie
+    const mergedData = useMemo(() => {
+        const mergedDataMap: Record<string, Record<string, string | number | undefined>> = {};
+        symbolsToRender.forEach(symbol => {
+            const dataForSymbol = stockDataMap[symbol] || [];
+            dataForSymbol.forEach(point => {
+                if (!mergedDataMap[point.date]) {
+                    mergedDataMap[point.date] = { date: point.date };
+                }
+                mergedDataMap[point.date][`${symbol}_price`] = point.price;
+                mergedDataMap[point.date][`${symbol}_targetConsensus`] = point.targetConsensus;
+                mergedDataMap[point.date][`${symbol}_cagr2YForward`] = point.cagr2YForward;
+                mergedDataMap[point.date][`${symbol}_psRatioForward`] = point.psRatioForward;
+                mergedDataMap[point.date][`${symbol}_psgRatio`] = point.psgRatio;
+                mergedDataMap[point.date][`${symbol}_upside`] = point.upside;
+            });
+        });
+
+        return Object.values(mergedDataMap).sort((a, b) =>
+            String(a.date).localeCompare(String(b.date))
+        );
+    }, [symbolsToRender, stockDataMap]);
+
+    const visibleChartSymbols = useMemo(
+        () => symbolsToRender.filter(s => !hiddenSymbols.includes(s)),
+        [symbolsToRender, hiddenSymbols]
+    );
 
     return (
         <div className="layout-container">
-            <div className="sidebar-controls">
-                <h1>Stock Tracker</h1>
-                <p className="subtitle">Monitorowanie wskaźników i estymat analityków</p>
+            <aside className="sidebar-controls">
+                <div className="brand-header">
+                    <h1>Stock Tracker</h1>
+                    <p className="subtitle">Monitorowanie wskaźników i estymat analityków</p>
+                </div>
 
                 <SearchBar
                     companies={companies}
                     onSelectCompany={handleOpenInsight}
                 />
 
-                <div className="view-mode-toggles">
+                <nav className="view-mode-toggles" aria-label="Widoki aplikacji">
                     <button
+                        type="button"
                         className={`view-toggle-btn ${viewMode === 'screener' ? 'active' : ''}`}
                         onClick={() => handleSwitchView('screener')}
                     >
                         🏆 Skaner
                     </button>
                     <button
+                        type="button"
                         className={`view-toggle-btn ${viewMode === 'chart' ? 'active' : ''}`}
                         onClick={() => handleSwitchView('chart')}
                     >
                         📈 Wykresy
                     </button>
                     <button
+                        type="button"
                         className={`view-toggle-btn ${viewMode === 'watchlist' ? 'active' : ''}`}
                         onClick={() => handleSwitchView('watchlist')}
                         title="Wykresy obserwowanych spółek"
                     >
                         ⭐ Obserwowane
                     </button>
-                </div>
+                </nav>
 
-                <div className="generate-report-container" style={{ display: 'flex', gap: '0.5rem' }}>
+                <div className="generate-report-container">
                     <button
+                        type="button"
                         onClick={handleGenerateReport}
                         disabled={watchlist.length === 0}
-                        className="btn-generate-report"
-                        style={{
-                            flex: 2,
-                            background: watchlist.length > 0 ? 'linear-gradient(45deg, #8b5cf6, #ec4899)' : 'rgba(255,255,255,0.05)',
-                            color: watchlist.length > 0 ? '#fff' : 'var(--text-muted)',
-                            cursor: watchlist.length > 0 ? 'pointer' : 'not-allowed',
-                            boxShadow: watchlist.length > 0 ? '0 4px 15px rgba(139, 92, 246, 0.4)' : 'none'
-                        }}
+                        className="btn-generate-report app-action-primary"
                     >
                         ✨ Raport Tygodnia ({watchlist.length})
                     </button>
                     <button
+                        type="button"
                         onClick={() => setCalendarModalOpen(true)}
                         disabled={watchlist.length === 0}
-                        className="btn-generate-report"
-                        style={{
-                            flex: 1,
-                            background: watchlist.length > 0 ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.05)',
-                            color: watchlist.length > 0 ? '#fff' : 'var(--text-muted)',
-                            cursor: watchlist.length > 0 ? 'pointer' : 'not-allowed',
-                            padding: '0.8rem',
-                            display: 'flex', justifyContent: 'center', alignItems: 'center'
-                        }}
+                        className="btn-generate-report app-action-secondary"
                     >
                         📅 Kalendarz
                     </button>
@@ -419,27 +491,44 @@ function App() {
                         isWatchlistMode={viewMode === 'watchlist'}
                     />
                 )}
-            </div>
+            </aside>
 
-            <div className="main-content">
+            <main className="main-content">
+                {error && (
+                    <div className="error-banner" role="alert">
+                        <span>⚠️ {error}</span>
+                        <button
+                            type="button"
+                            className="error-banner-close"
+                            onClick={() => setError(null)}
+                            aria-label="Zamknij komunikat błędu"
+                        >
+                            ×
+                        </button>
+                    </div>
+                )}
+
                 {loadingCompanies && <div className="loading">Wczytywanie bazy spółek...</div>}
-                {error && <div className="error">Błąd: {error}</div>}
 
                 {/* Kontener Skanera */}
                 <div className="main-content-view" style={{ display: viewMode === 'screener' ? 'flex' : 'none' }}>
-                    <StockScreener onToggleChart={handleSelectSymbol} onOpenInsight={handleOpenInsight} selectedSymbols={selectedSymbols} />
+                    <StockScreener
+                        onToggleChart={handleSelectSymbol}
+                        onOpenInsight={handleOpenInsight}
+                        selectedSymbols={selectedSymbols}
+                    />
                 </div>
 
                 {/* Kontener Wykresów (dla /chart oraz /watchlist-chart) */}
                 <div className="main-content-view" style={{ display: (viewMode === 'chart' || viewMode === 'watchlist') ? 'flex' : 'none' }}>
                     {symbolsToRender.length > 0 ? (
                         <div className="dashboard single-dashboard chart-dashboard">
-                            {loadingData ? (
+                            {loadingData && mergedData.length === 0 ? (
                                 <div className="loading">Pobieranie danych giełdowych...</div>
                             ) : (
                                 <MetricsChart
                                     data={mergedData}
-                                    selectedSymbols={symbolsToRender.filter(s => !hiddenSymbols.includes(s))}
+                                    selectedSymbols={visibleChartSymbols}
                                     activeMetrics={activeMetrics}
                                     overlaySettings={overlaySettings}
                                 />
@@ -506,22 +595,28 @@ function App() {
                 )}
 
                 {/* Toasty powiadomień */}
-                <div className="toast-container">
-                    {upcomingEarnings.map(q => {
-                        const days = Math.ceil((new Date(q.earningsDate!).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24));
-                        return (
+                {upcomingEarnings.length > 0 && (
+                    <div className="toast-container" aria-live="polite">
+                        {upcomingEarnings.map(q => (
                             <div key={`toast-${q.symbol}`} className="earnings-toast">
                                 <div className="toast-icon">📅</div>
                                 <div className="toast-content">
                                     <strong>{q.symbol}</strong>
-                                    <span>Wyniki za {days} {days === 1 ? 'dzień' : 'dni'}</span>
+                                    <span>Wyniki: {formatDaysUntil(q.diffDays)}</span>
                                 </div>
-                                <button className="toast-close" onClick={() => dismissToast(q.symbol)}>×</button>
+                                <button
+                                    type="button"
+                                    className="toast-close"
+                                    onClick={() => dismissToast(q.symbol)}
+                                    aria-label={`Zamknij powiadomienie dla ${q.symbol}`}
+                                >
+                                    ×
+                                </button>
                             </div>
-                        );
-                    })}
-                </div>
-            </div>
+                        ))}
+                    </div>
+                )}
+            </main>
         </div>
     );
 }

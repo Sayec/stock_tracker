@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import type { TopStockData } from '../types';
 
 type ScannerModalProps = {
     isOpen: boolean;
@@ -7,7 +8,7 @@ type ScannerModalProps = {
 };
 
 export const ScannerModal: React.FC<ScannerModalProps> = ({ isOpen, onClose, onSelectCompany }) => {
-    const [topStocks, setTopStocks] = useState<any[]>([]);
+    const [topStocks, setTopStocks] = useState<TopStockData[]>([]);
     const [loadingTop, setLoadingTop] = useState(false);
     const [filterUpside, setFilterUpside] = useState(35);
     const [filterCagr, setFilterCagr] = useState(20);
@@ -23,7 +24,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({ isOpen, onClose, onS
                 if (!response.ok) throw new Error('Błąd pobierania top spółek');
                 const result = await response.json();
                 setTopStocks(result);
-            } catch (err: any) {
+            } catch (err: unknown) {
                 console.error(err);
             } finally {
                 setLoadingTop(false);
@@ -67,7 +68,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({ isOpen, onClose, onS
                         <div className="loading" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: 0 }}>Skanowanie rynku w poszukiwaniu danych z dzisiaj...</div>
                     ) : topStocks.length > 0 ? (
                         <div className="top-stocks-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem', alignContent: 'start', flex: 1 }}>
-                            {topStocks.map((s: any) => (
+                            {topStocks.map((s) => (
                                 <div 
                                     key={s.symbol} 
                                     className="card top-stock-card" 

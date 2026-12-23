@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import type { StockData } from '../types';
+import { MarkdownText } from './MarkdownText';
 
 type CompanyModalProps = {
     symbol: string;
@@ -10,168 +12,198 @@ type CompanyModalProps = {
     onToggleWatch: () => void;
 };
 
-export const CompanyModal: React.FC<CompanyModalProps> = ({ 
-    symbol, 
-    isSelected, 
-    onClose, 
-    onToggleChart, 
+const CompanyModalContent: React.FC<CompanyModalProps> = ({
+    symbol,
+    isSelected,
+    onClose,
+    onToggleChart,
     onGoToChart,
     isWatched,
     onToggleWatch
 }) => {
     const [loadingSummary, setLoadingSummary] = useState(true);
+    const [summaryError, setSummaryError] = useState<string | null>(null);
     const [summary, setSummary] = useState<string>('');
-    const [metrics, setMetrics] = useState<any>(null);
+    const [metrics, setMetrics] = useState<StockData | null>(null);
     const [earningsDate, setEarningsDate] = useState<string | null>(null);
     const [livePrice, setLivePrice] = useState<number | null>(null);
     const [liveChangePercent, setLiveChangePercent] = useState<number | null>(null);
 
     useEffect(() => {
-        const fetchDetails = async () => {
-            setLoadingSummary(true);
-            try {
-                // Fetch AI Summary
-                const sumRes = await fetch(`/api/companies/${symbol}/summary`);
-                if (sumRes.ok) {
-                    const data = await sumRes.json();
-                    setSummary(data.aiSummary);
+        const controller = new AbortController();
+        const { signal } = controller;
+
+        // Równoległe pobieranie wszystkich danych (bez blokowania metryk przez AI)
+        const summaryPromise = fetch(`/api/companies/${encodeURIComponent(symbol)}/summary`, { signal })
+            .then(async (res) => {
+                if (!res.ok) {
+                    const errBody = await res.json().catch(() => null);
+                    throw new Error(errBody?.error || 'Nie udało się pobrać podsumowania AI.');
                 }
-
-                // Fetch latest metrics from historical data
-                const histRes = await fetch(`/api/stocks?symbol=${symbol}`);
-                if (histRes.ok) {
-                    const history = await histRes.json();
-                    if (history && history.length > 0) {
-                        setMetrics(history[history.length - 1]);
-                    }
+                return res.json();
+            })
+            .then((data) => {
+                if (!signal.aborted) {
+                    setSummary(data.aiSummary || '');
                 }
+            })
+            .catch((err: unknown) => {
+                if (signal.aborted) return;
+                setSummaryError(err instanceof Error ? err.message : 'Błąd pobierania podsumowania AI.');
+            })
+            .finally(() => {
+                if (!signal.aborted) {
+                    setLoadingSummary(false);
+                }
+            });
 
-                // Fetch earnings date from Yahoo Finance
-                const quoteRes = await fetch('/api/portfolio/quotes', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ symbols: [symbol] })
-                });
-                if (quoteRes.ok) {
-                    const quoteData = await quoteRes.json();
-                    if (quoteData.quotes && quoteData.quotes.length > 0) {
-                        const q = quoteData.quotes[0];
-                        if (q.price) setLivePrice(q.price);
-                        if (q.changePercent !== undefined) setLiveChangePercent(q.changePercent);
+        const historyPromise = fetch(`/api/stocks?symbol=${encodeURIComponent(symbol)}`, { signal })
+            .then(async (res) => {
+                if (!res.ok) return null;
+                return res.json() as Promise<StockData[]>;
+            })
+            .then((history) => {
+                if (!signal.aborted && history && history.length > 0) {
+                    setMetrics(history[history.length - 1]);
+                }
+            })
+            .catch(() => {
+                // Brak historii nie blokuje widoku
+            });
 
-                        const dateString = q.earningsDate;
-                        if (dateString) {
-                            const dateObj = new Date(dateString);
+        const quotePromise = fetch('/api/portfolio/quotes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ symbols: [symbol] }),
+            signal
+        })
+            .then(async (res) => {
+                if (!res.ok) return null;
+                return res.json();
+            })
+            .then((quoteData) => {
+                if (!signal.aborted && quoteData?.quotes?.length > 0) {
+                    const q = quoteData.quotes[0];
+                    if (typeof q.price === 'number') setLivePrice(q.price);
+                    if (typeof q.changePercent === 'number') setLiveChangePercent(q.changePercent);
+                    if (q.earningsDate) {
+                        const dateObj = new Date(q.earningsDate);
+                        if (!Number.isNaN(dateObj.getTime())) {
                             setEarningsDate(dateObj.toLocaleDateString('pl-PL'));
                         }
                     }
                 }
-            } catch (err) {
-                console.error("Error fetching company details:", err);
-            } finally {
-                setLoadingSummary(false);
-            }
-        };
+            })
+            .catch(() => {
+                // Live quote jest opcjonalne
+            });
 
-        fetchDetails();
+        void Promise.allSettled([summaryPromise, historyPromise, quotePromise]);
+
+        return () => controller.abort();
     }, [symbol]);
 
     return (
         <div className="modal-overlay company-modal-overlay" onClick={onClose}>
-            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '700px' }}>
-                <button className="modal-close" onClick={onClose}>×</button>
+            <div
+                className="modal-content"
+                onClick={(e) => e.stopPropagation()}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Raport spółki ${symbol}`}
+            >
+                <button type="button" className="modal-close" onClick={onClose} aria-label="Zamknij">×</button>
                 <div className="modal-header-container">
                     <h2 className="modal-title modal-title-company">
                         ✨ Raport Spółki: {symbol}
                     </h2>
                     <div className="modal-actions">
-                        <button 
-                            className="action-btn"
+                        <button
+                            type="button"
+                            className={`action-btn action-btn-watch ${isWatched ? 'active' : ''}`}
                             onClick={onToggleWatch}
-                            style={{
-                                background: isWatched ? 'rgba(139, 92, 246, 0.1)' : 'rgba(255,255,255,0.05)',
-                                color: isWatched ? '#8b5cf6' : '#fff',
-                                border: `1px solid ${isWatched ? 'rgba(139, 92, 246, 0.5)' : 'rgba(255,255,255,0.2)'}`
-                            }}
                         >
-                            {isWatched ? '⭐ Obserwowana' : '☆ Dodaj do obserwowanych'}
-                        </button>
-                        
-                        <button 
-                            className="action-btn"
-                            onClick={onToggleChart}
-                            style={{
-                                background: isSelected ? 'rgba(239, 68, 68, 0.1)' : 'rgba(255,255,255,0.05)',
-                                color: isSelected ? '#ef4444' : '#fff',
-                                border: `1px solid ${isSelected ? 'rgba(239, 68, 68, 0.3)' : 'rgba(255,255,255,0.2)'}`
-                            }}
-                        >
-                            {isSelected ? 'Usuń z wykresów' : 'Dodaj do wykresów'}
+                            {isWatched ? '⭐ Obserwowana' : '☆ Obserwuj'}
                         </button>
 
-                        <button 
-                            className="action-btn"
-                            onClick={onGoToChart}
-                            style={{
-                                background: 'var(--accent)',
-                                color: '#000',
-                                border: 'none',
-                                fontWeight: 'bold'
-                            }}
+                        <button
+                            type="button"
+                            className={`action-btn action-btn-chart ${isSelected ? 'active' : ''}`}
+                            onClick={onToggleChart}
                         >
-                            📈 Przejdź do wykresów
+                            {isSelected ? 'Usuń z wykresów' : '+ Do wykresów'}
+                        </button>
+
+                        <button
+                            type="button"
+                            className="action-btn action-btn-go"
+                            onClick={onGoToChart}
+                        >
+                            📈 Wykresy
                         </button>
                     </div>
                 </div>
-                
+
                 {metrics && (
-                    <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
-                        <div>
+                    <div className="stats-grid">
+                        <div className="stat-card">
                             <div className="stat-label">Zamknięcie (D-1)</div>
                             <div className="stat-value stat-value-primary">${metrics.price?.toFixed(2)}</div>
                             {livePrice !== null && (
-                                <div style={{ marginTop: '0.2rem', fontSize: '0.9rem' }}>
-                                    <span className="stat-label">Live: </span>
-                                    <span style={{ color: '#10b981', fontWeight: 'bold' }}>${livePrice.toFixed(2)}</span>
+                                <div className="stat-live-row">
+                                    <span className="stat-label">Live:</span>
+                                    <span className="stat-live-price">${livePrice.toFixed(2)}</span>
                                     {liveChangePercent !== null && (
-                                        <span style={{ color: liveChangePercent >= 0 ? '#10b981' : '#ef4444', marginLeft: '0.3rem', fontSize: '0.8rem' }}>
+                                        <span className={liveChangePercent >= 0 ? 'stat-change-pos' : 'stat-change-neg'}>
                                             ({liveChangePercent >= 0 ? '+' : ''}{liveChangePercent.toFixed(2)}%)
                                         </span>
                                     )}
                                 </div>
                             )}
                         </div>
-                        <div>
+                        <div className="stat-card">
                             <div className="stat-label">Upside</div>
                             <div className="stat-value">{metrics.upside?.toFixed(1)}%</div>
                         </div>
-                        <div>
+                        <div className="stat-card">
                             <div className="stat-label">CAGR 2Y</div>
                             <div className="stat-value">{metrics.cagr2YForward?.toFixed(1)}%</div>
                         </div>
-                        <div>
+                        <div className="stat-card">
                             <div className="stat-label">PSG</div>
                             <div className="stat-value">{metrics.psgRatio?.toFixed(2)}</div>
                         </div>
-                        <div>
+                        <div className="stat-card">
                             <div className="stat-label">Kolejne wyniki</div>
                             {earningsDate ? (
                                 <div className="stat-value stat-value-warning">{earningsDate}</div>
                             ) : (
-                                <div className="stat-value" style={{ fontSize: '0.85rem', color: '#9ca3af', marginTop: '0.2rem' }}>Brak daty</div>
+                                <div className="stat-value stat-value-muted">Brak daty</div>
                             )}
                         </div>
                     </div>
                 )}
 
                 {loadingSummary ? (
-                    <div className="loading">Trwa odpytywanie Gemini...</div>
+                    <div className="loading" style={{ marginTop: '1.5rem', marginBottom: '1rem' }}>
+                        Trwa odpytywanie Gemini<span className="loading-dots" />
+                    </div>
+                ) : summaryError ? (
+                    <div className="modal-section-error">⚠️ {summaryError}</div>
                 ) : (
-                    <div className="ai-summary-text">
-                        {summary || 'Brak podsumowania dla tej spółki.'}
+                    <div className="ai-summary-box">
+                        {summary ? (
+                            <MarkdownText content={summary} className="ai-summary-text" />
+                        ) : (
+                            <div style={{ color: 'var(--text-muted)' }}>Brak podsumowania dla tej spółki.</div>
+                        )}
                     </div>
                 )}
             </div>
         </div>
     );
 };
+
+export const CompanyModal: React.FC<CompanyModalProps> = (props) => (
+    <CompanyModalContent key={props.symbol} {...props} />
+);
