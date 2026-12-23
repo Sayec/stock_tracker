@@ -289,7 +289,7 @@ const ChartItem: React.FC<ChartItemProps> = ({ metric, config, data, selectedSym
                 onMouseLeave={handleMouseLeave}
             >
                 {data.length > 0 && selectedSymbols.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={220}>
                         <LineChart
                             data={data}
                             margin={{ top: 10, right: 4, left: 0, bottom: 0 }}

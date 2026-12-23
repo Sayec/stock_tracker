@@ -45,15 +45,12 @@ h1 {
 }
 
 .sidebar-controls {
-  flex: 0 0 310px;
+  flex: 0 0 328px;
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
   position: sticky;
   top: 1.5rem;
-  max-height: calc(100vh - 3rem);
-  overflow-y: auto;
-  padding-right: 2px;
 }
 
 .brand-header {
@@ -91,20 +88,21 @@ h1 {
 }
 
 .view-toggle-btn {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.3rem;
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-main);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 0.72rem 0.45rem;
+  padding: 0.7rem 0.45rem;
   border-radius: 12px;
   cursor: pointer;
   transition: all 0.2s ease;
   font-weight: 700;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   white-space: nowrap;
   text-align: center;
 }
@@ -126,7 +124,7 @@ h1 {
   margin-bottom: 0.2rem;
 }
 
-.app-action-primary {
+button.app-action-primary {
   flex: 2;
   min-width: 0;
   display: flex;
@@ -135,10 +133,30 @@ h1 {
   gap: 0.35rem;
   padding: 0.78rem 0.85rem;
   font-size: 0.88rem;
+  font-weight: 700;
   white-space: nowrap;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #8b5cf6, #ec4899);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(139, 92, 246, 0.32);
+  transition: filter 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 
-.app-action-secondary {
+button.app-action-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #8b5cf6, #ec4899);
+  color: #fff;
+  filter: brightness(1.1);
+  box-shadow: 0 6px 18px rgba(139, 92, 246, 0.45);
+  transform: translateY(-1px);
+}
+
+button.app-action-primary:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.98);
+}
+
+button.app-action-secondary {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -147,27 +165,39 @@ h1 {
   gap: 0.35rem;
   padding: 0.78rem 0.65rem;
   font-size: 0.85rem;
+  font-weight: 700;
   white-space: nowrap;
-  background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-main);
+  box-shadow: none;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+button.app-action-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.28);
   color: #fff;
   box-shadow: none;
-}
-
-.app-action-secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
   transform: translateY(-1px);
-  box-shadow: none;
 }
 
-.app-action-primary:disabled,
-.app-action-secondary:disabled {
+button.app-action-secondary:active:not(:disabled) {
+  transform: translateY(0);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+button.app-action-primary:disabled,
+button.app-action-secondary:disabled {
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-muted);
-  border-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   cursor: not-allowed;
   box-shadow: none;
   opacity: 0.7;
+  filter: none;
+  transform: none;
 }
 
 .main-content-view {

@@ -461,7 +461,7 @@ function App() {
                         type="button"
                         onClick={handleGenerateReport}
                         disabled={watchlist.length === 0}
-                        className="btn-generate-report app-action-primary"
+                        className="app-action-primary"
                     >
                         ✨ Raport Tygodnia ({watchlist.length})
                     </button>
@@ -469,7 +469,7 @@ function App() {
                         type="button"
                         onClick={() => setCalendarModalOpen(true)}
                         disabled={watchlist.length === 0}
-                        className="btn-generate-report app-action-secondary"
+                        className="app-action-secondary"
                     >
                         📅 Kalendarz
                     </button>
@@ -520,30 +520,32 @@ function App() {
                 </div>
 
                 {/* Kontener Wykresów (dla /chart oraz /watchlist-chart) */}
-                <div className="main-content-view" style={{ display: (viewMode === 'chart' || viewMode === 'watchlist') ? 'flex' : 'none' }}>
-                    {symbolsToRender.length > 0 ? (
-                        <div className="dashboard single-dashboard chart-dashboard">
-                            {loadingData && mergedData.length === 0 ? (
-                                <div className="loading">Pobieranie danych giełdowych...</div>
-                            ) : (
-                                <MetricsChart
-                                    data={mergedData}
-                                    selectedSymbols={visibleChartSymbols}
-                                    activeMetrics={activeMetrics}
-                                    overlaySettings={overlaySettings}
-                                />
-                            )}
-                        </div>
-                    ) : (
-                        !loadingCompanies && (
-                            <div className="empty-state app-empty-state">
-                                {viewMode === 'watchlist'
-                                    ? 'Brak obserwowanych spółek w portfelu. Dodaj spółki do obserwowanych w Skanerze lub w modalu spółki.'
-                                    : 'Wyszukaj i dodaj spółki z panelu bocznego lub kliknij spółkę w Skanerze, aby zobaczyć i porównać profesjonalne wykresy.'}
+                {(viewMode === 'chart' || viewMode === 'watchlist') && (
+                    <div className="main-content-view" style={{ display: 'flex' }}>
+                        {symbolsToRender.length > 0 ? (
+                            <div className="dashboard single-dashboard chart-dashboard">
+                                {loadingData && mergedData.length === 0 ? (
+                                    <div className="loading">Pobieranie danych giełdowych...</div>
+                                ) : (
+                                    <MetricsChart
+                                        data={mergedData}
+                                        selectedSymbols={visibleChartSymbols}
+                                        activeMetrics={activeMetrics}
+                                        overlaySettings={overlaySettings}
+                                    />
+                                )}
                             </div>
-                        )
-                    )}
-                </div>
+                        ) : (
+                            !loadingCompanies && (
+                                <div className="empty-state app-empty-state">
+                                    {viewMode === 'watchlist'
+                                        ? 'Brak obserwowanych spółek w portfelu. Dodaj spółki do obserwowanych w Skanerze lub w modalu spółki.'
+                                        : 'Wyszukaj i dodaj spółki z panelu bocznego lub kliknij spółkę w Skanerze, aby zobaczyć i porównać profesjonalne wykresy.'}
+                                </div>
+                            )
+                        )}
+                    </div>
+                )}
 
                 {reportModalOpen && (
                     <ReportModal

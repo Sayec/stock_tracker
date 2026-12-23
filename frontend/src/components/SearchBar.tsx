@@ -92,7 +92,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({ companies, onSelectCompany
                 <input
                     type="text"
                     className="search-input"
-                    placeholder="Wyszukaj spółkę (symbol lub nazwa)..."
+                    placeholder="Symbol lub nazwa spółki..."
                     value={searchTerm}
                     onFocus={() => setIsOpen(true)}
                     onChange={(e) => {
