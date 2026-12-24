@@ -3,6 +3,7 @@ import cors from 'cors';
 import compression from 'compression';
 import { PrismaClient } from '@prisma/client';
 import { generateCompanySummary, generatePortfolioSummary } from './aiService';
+import { formatUtcDateKey, getUtcDateOnly } from './stats';
 import YahooFinance from 'yahoo-finance2';
 import fs from 'fs';
 import path from 'path';
@@ -149,16 +150,39 @@ app.get('/api/companies', async (req, res) => {
     }
 });
 
+const MAX_SYMBOLS_PER_REQUEST = 50;
+
+function normalizeSymbols(raw: unknown): { symbols?: string[]; error?: string } {
+    if (!Array.isArray(raw) || raw.length === 0) {
+        return { error: 'Należy przekazać niepustą tablicę symboli' };
+    }
+    const normalized = Array.from(
+        new Set(
+            raw
+                .filter((item): item is string => typeof item === 'string')
+                .map(s => s.trim().toUpperCase())
+                .filter(Boolean)
+        )
+    );
+    if (normalized.length === 0) {
+        return { error: 'Należy przekazać prawidłowe symbole spółek' };
+    }
+    if (normalized.length > MAX_SYMBOLS_PER_REQUEST) {
+        return { error: `Maksymalna liczba symboli w jednym zapytaniu to ${MAX_SYMBOLS_PER_REQUEST}` };
+    }
+    return { symbols: normalized };
+}
+
 // 2. Endpoint zwracający historię wskaźników dla KONKRETNEJ spółki
 app.get('/api/stocks', async (req, res) => {
-    const symbol = req.query.symbol as string;
+    const rawSymbol = req.query.symbol;
     const addPerf = (req as any).addPerfLog;
 
-    if (!symbol) {
+    if (typeof rawSymbol !== 'string' || !rawSymbol.trim()) {
         return res.status(400).json({ error: 'Należy podać parametr symbol' });
     }
 
-    const symUpper = symbol.toUpperCase();
+    const symUpper = rawSymbol.trim().toUpperCase();
     const cached = stocksHistoryCacheMap.get(symUpper);
     const now = Date.now();
     if (cached && (now - cached.timestamp < STOCKS_HISTORY_TTL)) {
@@ -174,20 +198,16 @@ app.get('/api/stocks', async (req, res) => {
         });
         addPerf?.(`DB_QUERY: ${Date.now() - tDb}ms (${data.length} rows)`);
 
-        // Formatowanie pod wykres (z uwzględnieniem strefy czasowej)
-        const rawFormatted = data.map(curr => {
-            // Korekta o strefę czasową, by toISOString() nie ucinało dat na poprzedni dzień (UTC)
-            const localDate = new Date(curr.date.getTime() - (curr.date.getTimezoneOffset() * 60000));
-            return {
-                date: localDate.toISOString().split('T')[0],
-                price: curr.price,
-                targetConsensus: curr.targetConsensus,
-                cagr2YForward: parseFloat((curr.cagr2YForward * 100).toFixed(2)),
-                psRatioForward: parseFloat(curr.psRatioForward.toFixed(2)),
-                psgRatio: parseFloat(curr.psgRatio.toFixed(2)),
-                upside: parseFloat((curr.upside * 100).toFixed(2)),
-            };
-        });
+        // Formatowanie pod wykres konsekwentnie w UTC (bez przesunięć strefy czasowej VM)
+        const rawFormatted = data.map(curr => ({
+            date: formatUtcDateKey(curr.date),
+            price: curr.price,
+            targetConsensus: curr.targetConsensus,
+            cagr2YForward: parseFloat((curr.cagr2YForward * 100).toFixed(2)),
+            psRatioForward: parseFloat(curr.psRatioForward.toFixed(2)),
+            psgRatio: parseFloat(curr.psgRatio.toFixed(2)),
+            upside: parseFloat((curr.upside * 100).toFixed(2)),
+        }));
 
         // Deduplikacja po dacie (jeśli byłyby 2 wyniki z tego samego dnia, bierzemy najnowszy)
         const formatted = Object.values(
@@ -206,15 +226,19 @@ app.get('/api/stocks', async (req, res) => {
 
         res.json(formatted);
     } catch (error) {
-        console.error(`Błąd pobierania danych dla ${symbol}:`, error);
+        console.error(`Błąd pobierania danych dla ${symUpper}:`, error);
         res.status(500).json({ error: 'Wewnętrzny błąd serwera' });
     }
 });
 
 // 3. Endpoint pobierający / generujący podsumowanie AI dla spółki
 app.get('/api/companies/:symbol/summary', async (req, res) => {
-    const symbol = req.params.symbol;
+    const symbol = (req.params.symbol || '').trim().toUpperCase();
     const addPerf = (req as any).addPerfLog;
+
+    if (!symbol) {
+        return res.status(400).json({ error: 'Nieprawidłowy symbol spółki' });
+    }
 
     try {
         const tDb = Date.now();
@@ -270,9 +294,12 @@ app.get('/api/companies/:symbol/summary', async (req, res) => {
 app.get('/api/stocks/top', async (req, res) => {
     const addPerf = (req as any).addPerfLog;
     try {
-        const upsideLimit = req.query.upside !== undefined ? parseFloat(req.query.upside as string) : 0.35;
-        const cagrLimit = req.query.cagr !== undefined ? parseFloat(req.query.cagr as string) : 0.20;
-        const marketCapLimit = req.query.marketCap !== undefined ? parseFloat(req.query.marketCap as string) : 10000000000;
+        const parsedUpside = req.query.upside !== undefined ? parseFloat(req.query.upside as string) : 0.35;
+        const parsedCagr = req.query.cagr !== undefined ? parseFloat(req.query.cagr as string) : 0.20;
+        const parsedCap = req.query.marketCap !== undefined ? parseFloat(req.query.marketCap as string) : 10000000000;
+        const upsideLimit = Number.isFinite(parsedUpside) ? parsedUpside : 0.35;
+        const cagrLimit = Number.isFinite(parsedCagr) ? parsedCagr : 0.20;
+        const marketCapLimit = Number.isFinite(parsedCap) ? parsedCap : 10000000000;
 
         if (latestStocksMemCache) {
             addPerf?.(`RAM_CACHE_HIT (${latestStocksMemCache.length} items)`);
@@ -295,8 +322,7 @@ app.get('/api/stocks/top', async (req, res) => {
             return res.json([]);
         }
 
-        const targetDate = new Date(latestRecord.date);
-        targetDate.setHours(0, 0, 0, 0);
+        const targetDate = getUtcDateOnly(latestRecord.date);
 
         const topStocks = await prisma.stockData.findMany({
             where: {
@@ -346,10 +372,10 @@ app.get('/api/stocks/top', async (req, res) => {
 
 // 5. Endpoint do generowania cotygodniowego raportu dla portfolio
 app.post('/api/portfolio/summary', async (req, res) => {
-    const { symbols } = req.body;
+    const { symbols, error } = normalizeSymbols(req.body?.symbols);
 
-    if (!symbols || !Array.isArray(symbols) || symbols.length === 0) {
-        return res.status(400).json({ error: 'Należy przekazać tablicę symboli' });
+    if (!symbols) {
+        return res.status(400).json({ error });
     }
 
     try {
@@ -385,8 +411,7 @@ const parseToDate = (val: any): Date | null => {
 };
 
 const getNextEarningsDate = (q: any) => {
-    const currentDate = new Date();
-    currentDate.setHours(0, 0, 0, 0);
+    const currentDate = getUtcDateOnly();
     const dates = [
         parseToDate(q.earningsTimestamp),
         parseToDate(q.earningsTimestampStart),
@@ -406,11 +431,11 @@ const getNextEarningsDate = (q: any) => {
 
 // 6. Endpoint pobierający ceny "na żywo" i daty wyników przez Yahoo Finance (z podgrzewanym cache)
 app.post('/api/portfolio/quotes', async (req, res) => {
-    const { symbols } = req.body;
+    const { symbols, error } = normalizeSymbols(req.body?.symbols);
     const addPerf = (req as any).addPerfLog;
 
-    if (!symbols || !Array.isArray(symbols) || symbols.length === 0) {
-        return res.status(400).json({ error: 'Należy przekazać tablicę symboli' });
+    if (!symbols) {
+        return res.status(400).json({ error });
     }
     try {
         const now = Date.now();

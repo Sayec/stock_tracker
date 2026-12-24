@@ -1,7 +1,18 @@
 import { PrismaClient } from '@prisma/client';
-import { getQuote, getCurrentRevenue, getAnalystEstimates, getPriceTarget, getCompanyProfile } from './apiClient';
+import fs from 'fs';
+import path from 'path';
+import {
+    getQuote,
+    getCurrentRevenue,
+    getAnalystEstimates,
+    getPriceTarget,
+    getCompanyProfile,
+    getUsdExchangeRate
+} from './apiClient';
 import { calculateRevenue2YGrowth, calculatePSRatioForward, calculatePSG, calculateUpside } from './metrics';
 import { sendDailyDiscordReport } from './discordNotifier';
+import { generateCompanySummary } from './aiService';
+import { calculatePsgPercentile, getUtcDateOnly } from './stats';
 
 const prisma = new PrismaClient();
 
@@ -16,7 +27,6 @@ async function main() {
         const spyQuote = await getQuote('SPY');
         if (spyQuote && spyQuote.timestamp) {
             const nowSeconds = Math.floor(Date.now() / 1000);
-            // Jeśli ostatnia transakcja na SPY była więcej niż 22 godziny temu (79200 sekund)
             if (nowSeconds - spyQuote.timestamp > 79200) {
                 console.log('Giełda w USA była wczoraj zamknięta (weekend lub święto). Ostatnia transakcja > 22h temu.');
                 console.log('Odświeżam pliki cache z ostatnich dostępnych danych i kończę.');
@@ -24,10 +34,10 @@ async function main() {
                 return;
             }
         }
-    } catch (e) {
+    } catch {
         console.log('Nie udało się sprawdzić statusu giełdy. Kontynuuję pobieranie prewencyjnie.');
     }
-    
+
     // 1. Pobieramy wszystkie aktywne spółki z bazy
     const companies = await prisma.company.findMany({
         where: { isActive: true },
@@ -36,24 +46,22 @@ async function main() {
 
     console.log(`Liczba aktywnych spółek w bazie do przetworzenia: ${companies.length}`);
 
-    // Data potrzebna do weryfikacji czy spółka była dzisiaj pobrana
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Data UTC (północ UTC), niezależna od strefy czasowej VM
+    const today = getUtcDateOnly();
 
     let processedCount = 0;
     let skippedCount = 0;
+    let fxSkippedCount = 0;
 
     for (let i = 0; i < companies.length; i++) {
         const symbol = companies[i].symbol;
-        
+
         console.log(`\n--- Analiza dla: ${symbol} (${i + 1}/${companies.length}) ---`);
-        
+
         try {
             // Zapisanie ipoDate jeśli jeszcze nie mamy (jednorazowa akcja dla każdej spółki)
             if (!companies[i].ipoDate) {
                 const profile = await getCompanyProfile(symbol);
-                
-                // Mamy ograniczenia w API, więc jeśli uderzyliśmy do endpointu profilu, musimy odczekać
                 await sleep(1000);
 
                 if (profile && profile.ipoDate) {
@@ -69,7 +77,7 @@ async function main() {
             const existingData = await prisma.stockData.findUnique({
                 where: {
                     symbol_date: {
-                        symbol: symbol,
+                        symbol,
                         date: today
                     }
                 }
@@ -77,67 +85,81 @@ async function main() {
 
             if (existingData) {
                 skippedCount++;
-                // Pomijamy bez sleepa, bo nie wysyłaliśmy zapytania do zewnętrznego API
                 continue;
             }
 
-            // 3. Pobieranie danych z API (4 requesty)
+            // 3. Pobieranie danych z API
             const quote = await getQuote(symbol);
             if (!quote) {
                 console.log(`Brak danych o cenie (quote) dla ${symbol}`);
-                await sleep(1000); // Throttling
+                await sleep(1000);
                 continue;
             }
 
-            const revenueCurrent = await getCurrentRevenue(symbol);
+            const revenueInfo = await getCurrentRevenue(symbol);
             const estimates = await getAnalystEstimates(symbol);
             const priceTarget = await getPriceTarget(symbol);
-            
-            if (!revenueCurrent || !estimates || !priceTarget) {
+
+            if (!revenueInfo || !estimates || !priceTarget) {
                 console.log(`Brakujące dane fundamentalne dla ${symbol}. Pomijanie.`);
-                await sleep(1000); // Throttling
+                await sleep(1000);
                 continue;
             }
-            
-            // 4. Obliczenia wskaźników
-            const revenue2YGrowth = calculateRevenue2YGrowth(estimates.t0, estimates.t2);
-            const psRatioForward = calculatePSRatioForward(quote.marketCap, estimates.t2);
+
+            // 3b. Przeliczenie przychodów z reportedCurrency na USD (ochrona przed błędem ADR-ów!)
+            const fxRate = await getUsdExchangeRate(revenueInfo.reportedCurrency);
+            if (fxRate === null) {
+                console.warn(`⚠️ [FX] Pomijam ${symbol} — brak kursu ${revenueInfo.reportedCurrency} -> USD (ochrona P/S i PSG).`);
+                fxSkippedCount++;
+                await sleep(1000);
+                continue;
+            }
+
+            if (fxRate !== 1) {
+                console.log(`💱 [FX] ${symbol}: ${revenueInfo.reportedCurrency} -> USD (kurs: ${fxRate.toFixed(6)})`);
+            }
+
+            const revenueCurrentUsd = revenueInfo.revenue * fxRate;
+            const estT0Usd = estimates.t0 * fxRate;
+            const estT2Usd = estimates.t2 * fxRate;
+
+            // 4. Obliczenia wskaźników (wszystkie wartości pieniężne w USD)
+            const revenue2YGrowth = calculateRevenue2YGrowth(estT0Usd, estT2Usd);
+            const psRatioForward = calculatePSRatioForward(quote.marketCap, estT2Usd);
             const psgRatio = calculatePSG(psRatioForward, revenue2YGrowth);
             const upside = calculateUpside(priceTarget.targetConsensus, quote.price);
 
             // 5. Zapis do bazy
             await prisma.stockData.create({
                 data: {
-                    symbol: symbol,
+                    symbol,
                     date: today,
                     price: quote.price,
                     marketCap: quote.marketCap,
-                    revenueCurrent: revenueCurrent,
-                    revenueEstT0: estimates.t0,
-                    revenueEstT2: estimates.t2,
+                    revenueCurrent: revenueCurrentUsd,
+                    revenueEstT0: estT0Usd,
+                    revenueEstT2: estT2Usd,
                     targetConsensus: priceTarget.targetConsensus,
                     cagr2YForward: revenue2YGrowth,
-                    psRatioForward: psRatioForward,
-                    psgRatio: psgRatio,
-                    upside: upside
+                    psRatioForward,
+                    psgRatio,
+                    upside
                 }
             });
             console.log(`[DB] Zapisano dane dla ${symbol}.`);
             processedCount++;
-
         } catch (error: any) {
-            // Ignorujemy błędy i kontynuujemy pobieranie dla innych spółek
             console.error(`Błąd podczas przetwarzania ${symbol}:`, error.message);
         }
 
-        // 6. TWARDY LIMIT API: Czekamy ~1000ms po każdej spółce (ochrona przed zbanowaniem)
+        // 6. TWARDY LIMIT API: Czekamy ~1000ms po każdej spółce
         await sleep(1000);
     }
 
-    console.log(`\n✅ Zakończono przetwarzanie. Nowe wpisy: ${processedCount}, pominięte (już były): ${skippedCount}`);
+    console.log(`\n✅ Zakończono przetwarzanie. Nowe wpisy: ${processedCount}, pominięte (już były): ${skippedCount}, pominięte (brak FX): ${fxSkippedCount}`);
 
-    // 7. WYSYŁKA RAPORTU NA DISCORD (podsumowanie dnia)
-    await sendDailyDiscordReport();
+    // 7. WYSYŁKA RAPORTU NA DISCORD (współdzielony klient Prisma)
+    await sendDailyDiscordReport(prisma);
 
     // 8. Odtworzenie lokalnego cache dla API frontendu
     await regenerateCache(prisma);
@@ -155,8 +177,6 @@ export async function regenerateCache(prismaClient?: PrismaClient) {
             select: { symbol: true, name: true, ipoDate: true }
         });
 
-        const fs = require('fs');
-        const path = require('path');
         const CACHE_FILE_PATH = path.resolve(__dirname, '..', 'companiesCache.json');
         fs.writeFileSync(CACHE_FILE_PATH, JSON.stringify(activeCompanies.map(c => ({ symbol: c.symbol, name: c.name }))));
         console.log('✅ Zapisano plik cache ze spółkami (companiesCache.json).');
@@ -168,22 +188,25 @@ export async function regenerateCache(prismaClient?: PrismaClient) {
         });
 
         if (latestRecord) {
-            const targetDate = new Date(latestRecord.date);
-            targetDate.setHours(0, 0, 0, 0);
+            const targetDate = getUtcDateOnly(latestRecord.date);
 
             const latestStocks = await db.stockData.findMany({
                 where: { date: { gte: targetDate } },
                 orderBy: { upside: 'desc' }
             });
 
-            // Pobieramy historię PSG Ratio dla wszystkich spółek w celu obliczenia percentyli wyceny
+            // Pobieramy wyłącznie dodatnią historię PSG (pomijamy brak/ujemny wzrost)
             const allHistoricalData = await db.stockData.findMany({
+                where: {
+                    psgRatio: { gt: 0 },
+                    cagr2YForward: { gt: 0 }
+                },
                 select: { symbol: true, psgRatio: true }
             });
 
             const psgHistoryMap = new Map<string, number[]>();
             for (const row of allHistoricalData) {
-                if (row.psgRatio !== null && !isNaN(row.psgRatio)) {
+                if (Number.isFinite(row.psgRatio) && row.psgRatio > 0) {
                     if (!psgHistoryMap.has(row.symbol)) {
                         psgHistoryMap.set(row.symbol, []);
                     }
@@ -193,23 +216,24 @@ export async function regenerateCache(prismaClient?: PrismaClient) {
 
             const companyMap = new Map(activeCompanies.map(c => [c.symbol, c.ipoDate || null]));
             const merged = latestStocks.map(stock => {
-                let psgPercentile: number | null = null;
-                const history = psgHistoryMap.get(stock.symbol);
-                if (history && history.length >= 3 && stock.psgRatio !== null && !isNaN(stock.psgRatio)) {
-                    const countLessOrEqual = history.filter(v => v <= stock.psgRatio!).length;
-                    psgPercentile = Math.max(1, Math.min(99, Math.round((countLessOrEqual / history.length) * 100)));
-                }
+                const history = psgHistoryMap.get(stock.symbol) || [];
+                const { percentile: psgPercentile, historyCount: psgHistoryCount } = calculatePsgPercentile(
+                    stock.psgRatio,
+                    stock.cagr2YForward,
+                    history
+                );
 
                 return {
                     ...stock,
                     psgPercentile,
+                    psgHistoryCount,
                     ipoDate: companyMap.get(stock.symbol) || null
                 };
             });
 
             const LATEST_STOCKS_FILE_PATH = path.resolve(__dirname, '..', 'latestStocksCache.json');
             fs.writeFileSync(LATEST_STOCKS_FILE_PATH, JSON.stringify(merged));
-            console.log(`✅ Zapisano plik cache ze skanerem (latestStocksCache.json) z percentylami PSG - ${merged.length} spółek.`);
+            console.log(`✅ Zapisano plik cache ze skanerem (latestStocksCache.json) z percentylami PSG (min. 30 dni) - ${merged.length} spółek.`);
         }
 
         // Pre-generowanie podsumowań AI dla TOP Perełek
@@ -228,8 +252,7 @@ async function pregenerateTopAISummaries(db: PrismaClient) {
         });
         if (!latestRecord) return;
 
-        const targetDate = new Date(latestRecord.date);
-        targetDate.setHours(0, 0, 0, 0);
+        const targetDate = getUtcDateOnly(latestRecord.date);
 
         const topStocks = await db.stockData.findMany({
             where: {
@@ -242,7 +265,6 @@ async function pregenerateTopAISummaries(db: PrismaClient) {
             take: 20
         });
 
-        const { generateCompanySummary } = require('./aiService');
         const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
         const now = new Date();
 
@@ -253,7 +275,7 @@ async function pregenerateTopAISummaries(db: PrismaClient) {
 
             if (!company) continue;
 
-            const isFresh = company.aiSummary && company.aiSummaryDate && 
+            const isFresh = company.aiSummary && company.aiSummaryDate &&
                 (now.getTime() - company.aiSummaryDate.getTime() < SEVEN_DAYS);
 
             if (!isFresh) {
@@ -280,12 +302,13 @@ async function pregenerateTopAISummaries(db: PrismaClient) {
         console.error('Błąd podczas pre-generowania AI dla perełek:', e.message);
     }
 }
+
 main()
-  .then(async () => {
-    await prisma.$disconnect();
-  })
-  .catch(async (e) => {
-    console.error(e);
-    await prisma.$disconnect();
-    process.exit(1);
-  });
+    .then(async () => {
+        await prisma.$disconnect();
+    })
+    .catch(async (e) => {
+        console.error(e);
+        await prisma.$disconnect();
+        process.exit(1);
+    });

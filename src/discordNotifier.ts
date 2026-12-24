@@ -1,41 +1,31 @@
 import { PrismaClient } from '@prisma/client';
+import { calculatePsgPercentile, getUtcDateOnly } from './stats';
 
-const prisma = new PrismaClient();
-// @ts-ignore
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL;
 
-export async function sendDailyDiscordReport() {
+export async function sendDailyDiscordReport(prismaClient?: PrismaClient) {
     if (!DISCORD_WEBHOOK_URL) {
         console.log('⚠️ Brak podanego DISCORD_WEBHOOK_URL w pliku .env, pomijam powiadomienie.');
         return;
     }
 
+    const ownsClient = !prismaClient;
+    const prisma = prismaClient || new PrismaClient();
+
     try {
         console.log('Przygotowuję raport na Discord...');
 
-        // Ustawiamy dzisiejszą datę (od północy) do filtrowania rekordów
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const today = getUtcDateOnly();
 
-        // Szukamy najlepszych spółek według kryteriów: Upside > 35% ORAZ CAGR 2Y > 20% ORAZ Market Cap > 10 mld
+        // Szukamy najlepszych spółek: Upside >= 35% ORAZ CAGR 2Y >= 20% ORAZ Market Cap >= 10 mld USD
         const topStocks = await prisma.stockData.findMany({
             where: {
-                date: {
-                    gte: today
-                },
-                upside: {
-                    gte: 0.35 // Powyżej 35%
-                },
-                cagr2YForward: {
-                    gte: 0.20 // Powyżej 20%
-                },
-                marketCap: {
-                    gte: 10000000000 // Powyżej 10 miliardów USD
-                }
+                date: { gte: today },
+                upside: { gte: 0.35 },
+                cagr2YForward: { gte: 0.20 },
+                marketCap: { gte: 10000000000 }
             },
-            orderBy: {
-                upside: 'desc'
-            }
+            orderBy: { upside: 'desc' }
         });
 
         if (topStocks.length === 0) {
@@ -46,13 +36,17 @@ export async function sendDailyDiscordReport() {
         // Pobieramy historię PSG Ratio dla spółek z topStocks w celu obliczenia percentyli wyceny
         const symbols = topStocks.map(s => s.symbol);
         const historyRows = await prisma.stockData.findMany({
-            where: { symbol: { in: symbols } },
+            where: {
+                symbol: { in: symbols },
+                psgRatio: { gt: 0 },
+                cagr2YForward: { gt: 0 }
+            },
             select: { symbol: true, psgRatio: true }
         });
 
         const psgHistoryMap = new Map<string, number[]>();
         for (const row of historyRows) {
-            if (row.psgRatio !== null && !isNaN(row.psgRatio)) {
+            if (Number.isFinite(row.psgRatio) && row.psgRatio > 0) {
                 if (!psgHistoryMap.has(row.symbol)) {
                     psgHistoryMap.set(row.symbol, []);
                 }
@@ -60,14 +54,14 @@ export async function sendDailyDiscordReport() {
             }
         }
 
-        // Wzbogacamy spółki o percentyl i sortujemy perełki (najpierw dołki wyceny, potem wg upside)
+        // Wzbogacamy spółki o percentyl (min. 30 dni historii, bez PSG <= 0)
         const enrichedStocks = topStocks.map(stock => {
-            let psgPercentile: number | null = null;
-            const history = psgHistoryMap.get(stock.symbol);
-            if (history && history.length >= 3 && stock.psgRatio !== null && !isNaN(stock.psgRatio)) {
-                const countLessOrEqual = history.filter(v => v <= stock.psgRatio!).length;
-                psgPercentile = Math.max(1, Math.min(99, Math.round((countLessOrEqual / history.length) * 100)));
-            }
+            const history = psgHistoryMap.get(stock.symbol) || [];
+            const { percentile: psgPercentile } = calculatePsgPercentile(
+                stock.psgRatio,
+                stock.cagr2YForward,
+                history
+            );
             return {
                 ...stock,
                 psgPercentile,
@@ -82,38 +76,39 @@ export async function sendDailyDiscordReport() {
             return b.upside - a.upside;
         });
 
-        // Formatowanie pól do Embedu na Discordzie
         const fields = enrichedStocks.slice(0, 20).map(stock => {
             const isDip = stock.isDeepValue;
             const titleIcon = isDip ? '💎🔥' : '📈';
             const dipLabel = isDip ? ` 🟢 **[DOŁEK WYCENY: P${stock.psgPercentile}%]**` : '';
+            const psgText = Number.isFinite(stock.psgRatio) && stock.psgRatio > 0
+                ? stock.psgRatio.toFixed(2)
+                : 'b/d';
 
             return {
                 name: `${titleIcon} ${stock.symbol}${dipLabel}`,
-                value: `**Cena:** $${stock.price.toFixed(2)}\n**Analyst Upside:** ${(stock.upside * 100).toFixed(1)}%\n**2Y CAGR:** ${(stock.cagr2YForward * 100).toFixed(1)}%\n**PSG Ratio:** ${stock.psgRatio.toFixed(2)}${stock.psgPercentile ? ` *(P${stock.psgPercentile})*` : ''}`,
+                value: `**Cena:** $${stock.price.toFixed(2)}\n**Analyst Upside:** ${(stock.upside * 100).toFixed(1)}%\n**2Y CAGR:** ${(stock.cagr2YForward * 100).toFixed(1)}%\n**PSG Ratio:** ${psgText}${stock.psgPercentile ? ` *(P${stock.psgPercentile})*` : ''}`,
                 inline: true
             };
         });
 
-        // Jeśli jest więcej niż 20 wyników, dajemy krótkie info
         if (enrichedStocks.length > 20) {
             fields.push({
                 name: `...oraz ${enrichedStocks.length - 20} innych spółek`,
-                value: "Zaloguj się do platformy, aby zobaczyć pełną listę.",
+                value: 'Zaloguj się do platformy, aby zobaczyć pełną listę.',
                 inline: false
             });
         }
 
         const payload = {
-            content: "🚨 **Skanowanie Giełdy Zakończone!** Znaleziono potencjalne perełki inwestycyjne z dzisiejszego dnia.",
+            content: '🚨 **Skanowanie Giełdy Zakończone!** Znaleziono potencjalne perełki inwestycyjne z dzisiejszego dnia.',
             embeds: [
                 {
-                    title: "🏆 Top Spółki (Upside > 35% | 2Y CAGR > 20% | Cap > $10B)",
-                    color: 3066993, // Ładny zielony kolor HEX #2EC4B6 konwertowany do dec
+                    title: '🏆 Top Spółki (Upside > 35% | 2Y CAGR > 20% | Cap > $10B)',
+                    color: 3066993,
                     timestamp: new Date().toISOString(),
-                    fields: fields,
+                    fields,
                     footer: {
-                        text: "Stock Tracker - Daily Report"
+                        text: 'Stock Tracker - Daily Report'
                     }
                 }
             ]
@@ -132,10 +127,11 @@ export async function sendDailyDiscordReport() {
         }
 
         console.log('✅ Wysłano raport na Discord pomyślnie!');
-
     } catch (error) {
         console.error('Wystąpił błąd podczas wysyłania powiadomienia na Discord:', error);
     } finally {
-        await prisma.$disconnect();
+        if (ownsClient) {
+            await prisma.$disconnect();
+        }
     }
 }
