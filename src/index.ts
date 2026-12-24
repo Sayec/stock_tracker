@@ -22,10 +22,13 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
     console.log('Uruchamianie procesu pobierania wskaźników...');
 
-    // 0. Sprawdzenie, czy wczoraj była sesja giełdowa
+    // 0. Sprawdzenie, czy wczoraj była sesja giełdowa oraz ustalenie daty tej sesji (z timestampu SPY)
+    let sessionDate = getUtcDateOnly();
     try {
         const spyQuote = await getQuote('SPY');
         if (spyQuote && spyQuote.timestamp) {
+            const spyDate = new Date(spyQuote.timestamp * 1000);
+            sessionDate = getUtcDateOnly(spyDate);
             const nowSeconds = Math.floor(Date.now() / 1000);
             if (nowSeconds - spyQuote.timestamp > 79200) {
                 console.log('Giełda w USA była wczoraj zamknięta (weekend lub święto). Ostatnia transakcja > 22h temu.');
@@ -45,9 +48,10 @@ async function main() {
     });
 
     console.log(`Liczba aktywnych spółek w bazie do przetworzenia: ${companies.length}`);
+    console.log(`Data sesji giełdowej (UTC): ${sessionDate.toISOString().split('T')[0]}`);
 
-    // Data UTC (północ UTC), niezależna od strefy czasowej VM
-    const today = getUtcDateOnly();
+    // Data faktycznej sesji giełdowej USA (północ UTC), niezależna od strefy czasowej VM i godziny uruchomienia crona
+    const today = sessionDate;
 
     let processedCount = 0;
     let skippedCount = 0;
@@ -158,8 +162,8 @@ async function main() {
 
     console.log(`\n✅ Zakończono przetwarzanie. Nowe wpisy: ${processedCount}, pominięte (już były): ${skippedCount}, pominięte (brak FX): ${fxSkippedCount}`);
 
-    // 7. WYSYŁKA RAPORTU NA DISCORD (współdzielony klient Prisma)
-    await sendDailyDiscordReport(prisma);
+    // 7. WYSYŁKA RAPORTU NA DISCORD (współdzielony klient Prisma + data sesji!)
+    await sendDailyDiscordReport(prisma, sessionDate);
 
     // 8. Odtworzenie lokalnego cache dla API frontendu
     await regenerateCache(prisma);

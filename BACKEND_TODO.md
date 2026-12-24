@@ -11,7 +11,7 @@ Lista zmian po stronie backendu i rzeczy do uruchomienia / sprawdzenia po wdroż
 - [x] **#1 Walidacja wzorów (`src/metrics.ts`)** — ochrona przed `NaN`/`Infinity` i wartościami ujemnymi we wszystkich 4 funkcjach (bez zmiany schematu `psgRatio Float` w Prisma; percentyle, Discord i frontend ignorują `psgRatio <= 0` i `cagr2YForward <= 0`).
 - [x] **#2 Wspólne statystyki i próg percentyla PSG (`src/stats.ts`, `src/index.ts`, `src/discordNotifier.ts`)** — `MIN_PSG_HISTORY_DAYS = 30` (zamiast 3), ignorowanie `psgRatio <= 0` i `cagr2YForward <= 0`, dodatkowe pole `psgHistoryCount` w `latestStocksCache.json`, brak duplikacji logiki.
 - [x] **#3 Normalizacja symboli i limity (`src/server.ts`)** — `.trim().toUpperCase()`, deduplikacja i limit `MAX_SYMBOLS_PER_REQUEST = 50` w `POST /api/portfolio/quotes` oraz `POST /api/portfolio/summary`; normalizacja symbolu w `GET /api/companies/:symbol/summary`; walidacja `Number.isFinite` dla query params w `GET /api/stocks/top`.
-- [x] **#4 Spójność dat w UTC (`src/stats.ts`, `src/index.ts`, `src/server.ts`, `src/discordNotifier.ts`, `src/cleanWeekends.ts`)** — `getUtcDateOnly()` / `formatUtcDateKey()` oraz `getUTCDay()` w `cleanWeekends.ts`.
+- [x] **#4 Spójność dat w UTC + faktyczna data sesji USA (`src/stats.ts`, `src/index.ts`, `src/server.ts`, `src/discordNotifier.ts`, `src/cleanWeekends.ts`)** — `getUtcDateOnly()` / `formatUtcDateKey()`, `sessionDate` pobierana z `spyQuote.timestamp` (i przekazywana do `sendDailyDiscordReport(prisma, sessionDate)`), oraz `getUTCDay()` w `cleanWeekends.ts`.
 - [x] **#5 Upgrade Gemini i `googleSearch` grounding (`src/aiService.ts`)** — modele konfigurowalne przez `.env`:
   - `GEMINI_COMPANY_MODEL` (domyślnie `gemini-3.5-flash-lite`),
   - `GEMINI_REPORT_MODEL` (domyślnie `gemini-3.8-flash`),
@@ -35,10 +35,7 @@ Lista zmian po stronie backendu i rzeczy do uruchomienia / sprawdzenia po wdroż
    ```bash
    npx ts-node list_models.ts
    ```
-3. **Wyczyścić stare rekordy z weekendów** (jeśli są w bazie):
-   ```bash
-   node dist/cleanWeekends.js
-   ```
+3. **NIE uruchamiać `node dist/cleanWeekends.js` przed przesunięciem historycznych dat!** Stare soboty w bazie to faktyczne piątkowe sesje USA zapisane przez poranny cron pod datą +1 dzień. Zamiast tego najpierw zrobić backup i przesunąć historyczne daty o `-1 day` (po rozwiązaniu kolizji z `2026-06-22` i `2026-08-03`).
 4. **Sprawdzić / wyczyścić stare błędne rekordy ADR-ów** (`PKX`, `CIB`, `KSPI`, `BSAC`, `BCH`, `TM`, `MFG`, `JD`, itp.) zapisane przed naprawą walut — nowe skany liczą już w USD, ale starsze wiersze w `StockData` mają jeszcze dawne `psRatioForward` i `psgRatio`. *(Osobno zerknąć na `NBIS`.)*
 5. **Sprawdzić anomalię `NVDA` z okolic `2026-11-20`** (jednodniowy pik `Analyst Upside` do ~120% w tabeli `StockData`).
 6. **Przebudować cache** — uruchomienie `npm run fetch:data` (lub samego `regenerateCache`) wygeneruje świeże `latestStocksCache.json` i `companiesCache.json` z progiem 30 dni dla percentyla PSG.

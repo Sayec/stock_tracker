@@ -3,7 +3,7 @@ import { calculatePsgPercentile, getUtcDateOnly } from './stats';
 
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL;
 
-export async function sendDailyDiscordReport(prismaClient?: PrismaClient) {
+export async function sendDailyDiscordReport(prismaClient?: PrismaClient, sessionDate?: Date) {
     if (!DISCORD_WEBHOOK_URL) {
         console.log('⚠️ Brak podanego DISCORD_WEBHOOK_URL w pliku .env, pomijam powiadomienie.');
         return;
@@ -15,7 +15,7 @@ export async function sendDailyDiscordReport(prismaClient?: PrismaClient) {
     try {
         console.log('Przygotowuję raport na Discord...');
 
-        const today = getUtcDateOnly();
+        const today = sessionDate ? getUtcDateOnly(sessionDate) : getUtcDateOnly();
 
         // Szukamy najlepszych spółek: Upside >= 35% ORAZ CAGR 2Y >= 20% ORAZ Market Cap >= 10 mld USD
         const topStocks = await prisma.stockData.findMany({
